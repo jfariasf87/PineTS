@@ -10,7 +10,7 @@ import { Indicator } from './Indicator';
 import { toImportResolver } from './imports/Function/FunctionImportResolver.class';
 import type { IImportResolver, ImportResolverFn } from './imports/IImportResolver';
 import type { SourceMode } from './security/SourceMode';
-import { ExecutionBudget } from './security/ExecutionBudget';
+import { checkExecutionLimits, ExecutionBudget, type ExecutionLimits } from './security/ExecutionBudget';
 import { PineRuntimeError } from './errors/PineRuntimeError';
 import { compiledArtifactKind } from './transpiler/analysis/VerifiedArtifact';
 import { renderBarAlerts } from './namespaces/alertEvents';
@@ -105,6 +105,7 @@ export class PineTS {
     private _hasBegunRun = false;
     private _executionTimeoutMs?: number;
     private _abortSignal?: AbortSignal;
+    private _executionLimits: ExecutionLimits = {};
 
     /**
      * Set the maximum total Pine loop iterations allowed across this run,
@@ -115,6 +116,22 @@ export class PineTS {
         if (!Number.isSafeInteger(maxLoops) || maxLoops < 1) throw new RangeError('maxLoops must be a positive safe integer');
         this._maxLoops = maxLoops;
         if (!this._inheritedExecutionBudget && !this._hasBegunRun) this._providerLoadBudget.setLoopLimit(maxLoops);
+    }
+
+    /**
+     * Set the run's other resource limits, shared like the loop limit by all bars and secondary
+     * request contexts: bars, function calls, native work, memory charges, and provider calls,
+     * pages, raw bars and response bytes. The defaults (100,000 bars, 500,000 function calls,
+     * 50,000,000 work units, 64 MiB, 200 provider calls and pages, 100,000 raw bars, 64 MiB of
+     * responses) suit histories up to about 100,000 bars; a host running longer ones raises them.
+     * The limits left out keep their value.
+     * @param limits The limits to change, each a positive safe integer
+     */
+    public setExecutionLimits(limits: ExecutionLimits): void {
+        checkExecutionLimits(limits);
+        const changed = Object.fromEntries(Object.entries(limits).filter(([, value]) => value !== undefined));
+        this._executionLimits = { ...this._executionLimits, ...changed };
+        if (!this._inheritedExecutionBudget) this._providerLoadBudget.setLimits(changed);
     }
 
     /** Set an optional deadline for this run and its secondary contexts. */
@@ -139,6 +156,7 @@ export class PineTS {
         // The initial fetch belongs to the first run. Later executions reuse
         // local candles but get fresh run-wide counters, as before hardening.
         this._providerLoadBudget = new ExecutionBudget(this._maxLoops, {
+            ...this._executionLimits,
             deadline: this._executionTimeoutMs === undefined ? undefined : Date.now() + this._executionTimeoutMs,
             signal: this._abortSignal,
         });
