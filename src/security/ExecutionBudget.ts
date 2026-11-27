@@ -2,15 +2,56 @@
 
 import { PineRuntimeError } from '../errors/PineRuntimeError';
 
+/** The run-wide limits besides loop iterations; each a positive safe integer. */
+export interface ExecutionLimits {
+    /** Bars executed, across the chart and every secondary context. */
+    maxBars?: number;
+    /** User function and method calls. */
+    maxFunctionCalls?: number;
+    /** Predicted native work charged by built-ins before they run. */
+    maxWorkUnits?: number;
+    /** Cumulative output and temporary bytes charged before allocation. */
+    maxMemoryBytes?: number;
+    maxProviderCalls?: number;
+    maxProviderPages?: number;
+    maxProviderRawBars?: number;
+    maxProviderResponseBytes?: number;
+}
+
+const DEFAULT_LIMITS: Required<ExecutionLimits> = {
+    maxBars: 100_000,
+    maxFunctionCalls: 500_000,
+    maxWorkUnits: 50_000_000,
+    maxMemoryBytes: 64 * 1024 * 1024,
+    maxProviderCalls: 200,
+    maxProviderPages: 200,
+    maxProviderRawBars: 100_000,
+    maxProviderResponseBytes: 64 * 1024 * 1024,
+};
+
+const LIMIT_NAMES = Object.keys(DEFAULT_LIMITS) as (keyof ExecutionLimits)[];
+
+/** Throws unless every limit given is a positive safe integer. */
+export function checkExecutionLimits(limits: ExecutionLimits): void {
+    for (const name of LIMIT_NAMES) {
+        const value = limits[name];
+        if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) {
+            throw new RangeError('Execution budget limits must be positive safe integers');
+        }
+    }
+}
+
 /** Mutable resource counters for one run, including all of its secondary contexts. */
 export class ExecutionBudget {
     public maxLoopIterations: number;
-    public readonly maxWorkUnits: number;
-    public readonly maxMemoryBytes: number;
-    public readonly maxProviderCalls: number;
-    public readonly maxProviderPages: number;
-    public readonly maxProviderRawBars: number;
-    public readonly maxProviderResponseBytes: number;
+    public maxBars = DEFAULT_LIMITS.maxBars;
+    public maxFunctionCalls = DEFAULT_LIMITS.maxFunctionCalls;
+    public maxWorkUnits = DEFAULT_LIMITS.maxWorkUnits;
+    public maxMemoryBytes = DEFAULT_LIMITS.maxMemoryBytes;
+    public maxProviderCalls = DEFAULT_LIMITS.maxProviderCalls;
+    public maxProviderPages = DEFAULT_LIMITS.maxProviderPages;
+    public maxProviderRawBars = DEFAULT_LIMITS.maxProviderRawBars;
+    public maxProviderResponseBytes = DEFAULT_LIMITS.maxProviderResponseBytes;
 
     public loopIterations = 0;
     public workUnits = 0;
@@ -31,35 +72,16 @@ export class ExecutionBudget {
 
     constructor(
         maxLoopIterations = 500000,
-        options: {
+        options: ExecutionLimits & {
             deadline?: number;
             signal?: AbortSignal;
-            maxWorkUnits?: number;
-            maxMemoryBytes?: number;
-            maxProviderCalls?: number;
-            maxProviderPages?: number;
-            maxProviderRawBars?: number;
-            maxProviderResponseBytes?: number;
         } = {}
     ) {
         if (!Number.isSafeInteger(maxLoopIterations) || maxLoopIterations < 1) {
             throw new RangeError('maxLoops must be a positive safe integer');
         }
         this.maxLoopIterations = maxLoopIterations;
-        this.maxWorkUnits = options.maxWorkUnits ?? 50_000_000;
-        this.maxMemoryBytes = options.maxMemoryBytes ?? 64 * 1024 * 1024;
-        this.maxProviderCalls = options.maxProviderCalls ?? 200;
-        this.maxProviderPages = options.maxProviderPages ?? 200;
-        this.maxProviderRawBars = options.maxProviderRawBars ?? 100_000;
-        this.maxProviderResponseBytes = options.maxProviderResponseBytes ?? 64 * 1024 * 1024;
-        if (!Number.isSafeInteger(this.maxWorkUnits) || this.maxWorkUnits < 1 ||
-            !Number.isSafeInteger(this.maxMemoryBytes) || this.maxMemoryBytes < 1 ||
-            !Number.isSafeInteger(this.maxProviderCalls) || this.maxProviderCalls < 1 ||
-            !Number.isSafeInteger(this.maxProviderPages) || this.maxProviderPages < 1 ||
-            !Number.isSafeInteger(this.maxProviderRawBars) || this.maxProviderRawBars < 1 ||
-            !Number.isSafeInteger(this.maxProviderResponseBytes) || this.maxProviderResponseBytes < 1) {
-            throw new RangeError('Execution budget limits must be positive safe integers');
-        }
+        this.setLimits(options);
         if (options.deadline !== undefined && (!Number.isSafeInteger(options.deadline) || options.deadline < 0)) {
             throw new RangeError('deadline must be a nonnegative safe integer timestamp');
         }
@@ -78,13 +100,13 @@ export class ExecutionBudget {
 
     public chargeBar(): void {
         this.checkInterruption();
-        if (this.bars >= 100000) this.exhausted('bars');
+        if (this.bars >= this.maxBars) this.exhausted('bars');
         this.bars++;
     }
 
     public enterFunctionCall(): void {
         this.checkInterruption();
-        if (this.functionCalls >= 500000) this.exhausted('function calls');
+        if (this.functionCalls >= this.maxFunctionCalls) this.exhausted('function calls');
         if (this.callDepth >= 512) this.exhausted('function call depth');
         this.functionCalls++;
         this.callDepth++;
@@ -162,6 +184,15 @@ export class ExecutionBudget {
             throw new RangeError('maxLoops must be a positive safe integer above current usage');
         }
         this.maxLoopIterations = maxLoopIterations;
+    }
+
+    /** Change the limits given; the others keep their value. */
+    public setLimits(limits: ExecutionLimits): void {
+        checkExecutionLimits(limits);
+        for (const name of LIMIT_NAMES) {
+            const value = limits[name];
+            if (value !== undefined) this[name] = value;
+        }
     }
 
     public setDeadline(deadline: number): void {
