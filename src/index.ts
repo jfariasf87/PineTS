@@ -2,6 +2,7 @@
 // Copyright (C) 2026 LuxAlgo
 
 import PineTS from './PineTS.class';
+export type { BarHook } from './PineTS.class';
 import { Context } from './Context.class';
 import { Provider } from './marketData/Provider.class';
 import { Indicator } from './Indicator';
