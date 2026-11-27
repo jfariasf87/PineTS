@@ -27,6 +27,19 @@ function getTimeframeDurationMs(timeframe: string | undefined): number {
 }
 
 /**
+ * Host functions PineTS calls around each execution of the script on a bar (see `setBarHook`).
+ * They are the host's own code, called by the runner: they are never part of the generated
+ * program, so the closed-world verifier and the provenance check of `runPretranspiled()` do not
+ * change. A throw stops the run with that error.
+ */
+export interface BarHook {
+    /** Before the script runs on the bar: `context.idx` is the bar, and its data are in place. */
+    beforeBar?(context: Context): void;
+    /** After the script ran on the bar, before the bar's close-time fills, alerts and results. */
+    afterBar?(context: Context): void;
+}
+
+/**
  * This class is a wrapper for the Pine Script language, it allows to run Pine Script code in a JavaScript environment
  */
 export class PineTS {
@@ -157,6 +170,20 @@ export class PineTS {
      */
     public setFillsOnTickGrid(enabled: boolean) {
         this._fillsOnTickGrid = enabled;
+    }
+
+    private _barHook: BarHook | null = null;
+
+    /**
+     * Set host functions to call around each execution of the script on a bar, in this
+     * instance's `run()`, `stream()`, `update()`, `runPretranspiled()` and `updateTail()`: once
+     * per bar, and once more for each intrabar execution of a `calc_on_order_fills` strategy.
+     * They receive the bar's context. The secondary contexts of `request.*` calls are PineTS
+     * instances of their own and do not call them.
+     * @param hook The functions to call; `null` removes them
+     */
+    public setBarHook(hook: BarHook | null) {
+        this._barHook = hook;
     }
 
     private _alertMode: 'realtime' | 'all' = 'realtime';
@@ -1387,7 +1414,7 @@ export class PineTS {
             context._execTick = (context._execTick || 0) + 1;
             // The market is at this point of the bar: order levels snap to the tick grid away from it.
             (context as any)._fillPointPrice = to;
-            await transpiledFn(context);
+            await this._executeScript(context, transpiledFn);
             (context as any)._fillPointPrice = undefined;
             // Orders placed now work from this point of the bar on.
             for (const o of strategy.pending_orders) if (!pending.has(o) && o.bar === context.idx) o.bar = context.idx - 1;
@@ -1434,6 +1461,18 @@ export class PineTS {
         d.high.data[last] = bar.high;
         d.low.data[last] = bar.low;
         d.close.data[last] = bar.close;
+    }
+
+    /**
+     * One execution of the script on the current bar, inside the host's bar hook (setBarHook).
+     * @private
+     */
+    private async _executeScript(context: Context, transpiledFn: Function): Promise<any> {
+        const hook = this._barHook;
+        hook?.beforeBar?.(context);
+        const result = await transpiledFn(context);
+        hook?.afterBar?.(context);
+        return result;
     }
 
     /**
@@ -1492,7 +1531,7 @@ export class PineTS {
                 if (rawBar) this._restoreRawBar(context, rawBar);
             }
 
-            const result = await transpiledFn(context);
+            const result = await this._executeScript(context, transpiledFn);
 
             // Market orders placed on this bar that fill at its close
             // (process_orders_on_close, close(immediately = true)).
