@@ -491,12 +491,14 @@ export function security_lower_tf(context: any) {
             }
         }
 
-        // Detect if expression is a tuple (each bar value is an array)
-        const isTuple = result.length > 0 && Array.isArray(result[0]);
+        // Detect if expression is a tuple (each bar value is an array). A window no lower-timeframe
+        // bar falls in has no value to tell: the request's own shape does, so a tuple gets an empty
+        // array per element, as TradingView gives (md U11, #504).
+        const isTuple = result.length > 0 ? Array.isArray(result[0]) : Array.isArray(_expression);
 
         if (isTuple) {
             // Transpose: per-bar tuples [[o1,c1],[o2,c2],...] → per-element arrays [PAO([o1,o2,...]), PAO([c1,c2,...])]
-            const numElements = result[0].length;
+            const numElements = result.length > 0 ? result[0].length : _expression.length;
             const transposed = [];
             for (let e = 0; e < numElements; e++) {
                 const columnValues = result.map(barTuple => barTuple[e]);
