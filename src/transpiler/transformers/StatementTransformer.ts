@@ -5,6 +5,7 @@ import * as walk from 'acorn-walk';
 import ScopeManager from '../analysis/ScopeManager';
 import { ASTFactory, CONTEXT_NAME } from '../utils/ASTFactory';
 import { NAMESPACES_LIKE, FACTORY_METHODS, VAR_INIT_MUTATING_METHODS } from '../settings';
+import { DEFERRED_VAR_INITIALIZERS, deferVarInitializer } from '../utils/varInitializer';
 import {
     transformIdentifier,
     transformCallExpression,
@@ -677,6 +678,11 @@ export function transformVariableDeclaration(varNode: any, scopeManager: ScopeMa
             decl.init.type === 'MemberExpression' &&
             decl.init.computed;
 
+        // The statements the initializer's transform hoists come after these: a `var` defers them
+        // with it (`deferVarInitializer`).
+        const hoistFrame = kind === 'var' ? scopeManager.getCurrentHoistingScope() : null;
+        const hoistedBefore = hoistFrame?.length ?? 0;
+
         // Transform identifiers in the init expression
         if (decl.init && !isArrowFunction && !isArrayPatternVar) {
             // Check if initialization is a namespace function call
@@ -715,8 +721,17 @@ export function transformVariableDeclaration(varNode: any, scopeManager: ScopeMa
             }
         }
 
+        // A `var` initializer runs on the first bar only: it and the statements hoisted for it go
+        // to `initVar` as a function that it calls on that bar, so their work and side effects are
+        // not repeated on every bar (TradingView evaluates the initializer once).
+        const deferredInit =
+            kind === 'var' && decl.init && !isArrowFunction && !isArrayPatternVar && hoistFrame
+                ? deferVarInitializer(decl.init, hoistFrame, hoistedBefore)
+                : null;
+
         // For `var` declarations, wrap any hoisted factory method calls in arrow
         // functions so they are only evaluated on bar 0 (deferred via initVar thunk).
+        // (A deferred initializer took its hoisted statements with it: none are left here.)
         // This prevents side effects (e.g. line.new() creating orphan objects) from
         // firing on every bar when the result is discarded by initVar on bars 1+.
         if (kind === 'var') {
@@ -768,7 +783,8 @@ export function transformVariableDeclaration(varNode: any, scopeManager: ScopeMa
             if (isArrowFunction || isArrayPatternVar) {
                 rightSide = decl.init;
             } else if (kind === 'var') {
-                rightSide = ASTFactory.createInitVarCall(targetVarRef, decl.init, decl._varip === true);
+                rightSide = ASTFactory.createInitVarCall(targetVarRef, deferredInit ?? decl.init, decl._varip === true);
+                if (deferredInit) DEFERRED_VAR_INITIALIZERS.set(deferredInit, rightSide);
             } else if (decl._tupleArity !== undefined) {
                 const toTuple = ASTFactory.createCallExpression(
                     ASTFactory.createMemberExpression(ASTFactory.createContextIdentifier(), ASTFactory.createIdentifier('toTuple')),
