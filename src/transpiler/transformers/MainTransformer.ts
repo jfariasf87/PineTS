@@ -4,6 +4,7 @@
 import * as walk from 'acorn-walk';
 import ScopeManager from '../analysis/ScopeManager';
 import { ASTFactory } from '../utils/ASTFactory';
+import { undeferVarInitializer } from '../utils/varInitializer';
 import { transformIdentifier, transformCallExpression, transformMemberExpression, addArrayAccess } from './ExpressionTransformer';
 import {
     transformVariableDeclaration,
@@ -108,9 +109,11 @@ export function propagateAsyncAwait(ast: any): void {
         iterations++;
 
         // 2a: Mark arrow/function expressions as async if their body contains await
+        // (a deferred `var` initializer that awaits is called at once again: see varInitializer.ts)
         walk.simple(ast, {
             ArrowFunctionExpression(node: any) {
                 if (!node.async && bodyContainsAwait(node.body)) {
+                    undeferVarInitializer(node);
                     node.async = true;
                     changed = true;
                 }
